@@ -326,10 +326,8 @@ proofgate-v2/
 │   └── proof_gate.py
 ├── test/
 │   └── test_proof_gate.py
-├── deploy/
-├── app/
 ├── requirements.txt
-├── package.json
+├── LICENSE
 └── README.md
 ```
 
