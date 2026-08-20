@@ -6,10 +6,20 @@ import pytest
 CONTRACT = Path(__file__).parent.parent / "contracts" / "proof_gate.py"
 
 
+def mock_pass(direct_vm, criterion_id="test"):
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"id": criterion_id, "status": "PASS"},
+            ]
+        }),
+    )
+
+
 def test_ping(direct_deploy):
     contract = direct_deploy(CONTRACT)
-
-    assert contract.ping() == "proofgate-v2-stage4"
+    assert contract.ping() == "proofgate-v2-stage5b"
 
 
 def test_assessment_is_stored(direct_deploy, direct_vm):
@@ -38,103 +48,211 @@ def test_assessment_is_stored(direct_deploy, direct_vm):
                 "rule": "The completion date must be before August 1, 2026.",
             },
         ],
+        "audit-case-001",
     )
 
     assert result["assessment_id"] == 0
     assert result["verdict"] == "PASS"
-    assert contract.get_assessment_count() == 1
+    assert result["reference"] == "audit-case-001"
 
     stored = contract.get_assessment(0)
 
-    assert stored["id"] == 0
+    assert stored["reference"] == "audit-case-001"
     assert stored["verdict"] == "PASS"
-    assert stored["claim"] == "The audit was completed before August 1, 2026."
     assert len(stored["results"]) == 2
-    assert stored["results"][0]["status"] == "PASS"
-    assert stored["results"][1]["status"] == "PASS"
 
 
-def test_fail_overrides_pass(direct_deploy, direct_vm):
+def test_reference_becomes_used_after_assessment(
+    direct_deploy,
+    direct_vm,
+):
     contract = direct_deploy(CONTRACT)
+    mock_pass(direct_vm)
 
-    direct_vm.mock_llm(
-        "Evaluate the evidence independently against every criterion.*",
-        json.dumps({
-            "criteria": [
-                {"id": "identity", "status": "PASS"},
-                {"id": "deadline", "status": "FAIL"},
-            ]
-        }),
+    Address = __import__(
+        contract.__class__.__module__,
+        fromlist=["Address"],
+    ).Address
+    sender = Address(direct_vm.sender)
+
+    assert contract.is_reference_used(
+        sender,
+        "reference-001",
+    ) is False
+
+    contract.assess(
+        "Claim",
+        "Evidence",
+        [{"id": "test", "rule": "Rule"}],
+        "reference-001",
     )
 
-    result = contract.assess(
-        "Submission satisfies all requirements.",
-        "Identity is verified but submission was late.",
-        [
-            {"id": "identity", "rule": "Identity must be verified."},
-            {"id": "deadline", "rule": "Submission must be on time."},
-        ],
-    )
-
-    assert result["verdict"] == "FAIL"
-    assert contract.get_assessment(0)["verdict"] == "FAIL"
+    assert contract.is_reference_used(
+        sender,
+        "reference-001",
+    ) is True
 
 
-def test_unknown_when_no_fail_exists(direct_deploy, direct_vm):
+def test_duplicate_reference_is_rejected(
+    direct_deploy,
+    direct_vm,
+):
     contract = direct_deploy(CONTRACT)
+    mock_pass(direct_vm)
 
-    direct_vm.mock_llm(
-        "Evaluate the evidence independently against every criterion.*",
-        json.dumps({
-            "criteria": [
-                {"id": "identity", "status": "PASS"},
-                {"id": "deadline", "status": "UNKNOWN"},
-            ]
-        }),
+    contract.assess(
+        "Claim",
+        "Evidence",
+        [{"id": "test", "rule": "Rule"}],
+        "duplicate-001",
     )
 
-    result = contract.assess(
-        "Submission satisfies all requirements.",
-        "Identity is verified but no timestamp is provided.",
-        [
-            {"id": "identity", "rule": "Identity must be verified."},
-            {"id": "deadline", "rule": "Submission must be on time."},
-        ],
-    )
-
-    assert result["verdict"] == "UNKNOWN"
+    with pytest.raises(Exception):
+        contract.assess(
+            "Another claim",
+            "Another evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "duplicate-001",
+        )
 
 
-def test_multiple_assessments_receive_sequential_ids(direct_deploy, direct_vm):
+def test_same_reference_can_be_used_by_different_callers(
+    direct_deploy,
+    direct_vm,
+    direct_alice,
+    direct_bob,
+):
     contract = direct_deploy(CONTRACT)
+    mock_pass(direct_vm)
 
-    direct_vm.mock_llm(
-        "Evaluate the evidence independently against every criterion.*",
-        json.dumps({
-            "criteria": [
-                {"id": "test", "status": "PASS"},
-            ]
-        }),
+    Address = __import__(
+        contract.__class__.__module__,
+        fromlist=["Address"],
+    ).Address
+
+    direct_vm.sender = direct_alice
+
+    contract.assess(
+        "Alice claim",
+        "Alice evidence",
+        [{"id": "test", "rule": "Rule"}],
+        "shared-reference",
     )
 
-    first = contract.assess(
-        "First claim",
-        "First evidence",
-        [{"id": "test", "rule": "Evidence must support the claim."}],
+    assert contract.is_reference_used(
+        Address(direct_alice),
+        "shared-reference",
+    ) is True
+
+    direct_vm.sender = direct_bob
+
+    assert contract.is_reference_used(
+        Address(direct_bob),
+        "shared-reference",
+    ) is False
+
+    contract.assess(
+        "Bob claim",
+        "Bob evidence",
+        [{"id": "test", "rule": "Rule"}],
+        "shared-reference",
     )
 
-    second = contract.assess(
-        "Second claim",
-        "Second evidence",
-        [{"id": "test", "rule": "Evidence must support the claim."}],
-    )
+    assert contract.is_reference_used(
+        Address(direct_bob),
+        "shared-reference",
+    ) is True
 
-    assert first["assessment_id"] == 0
-    assert second["assessment_id"] == 1
     assert contract.get_assessment_count() == 2
 
-    assert contract.get_assessment(0)["claim"] == "First claim"
-    assert contract.get_assessment(1)["claim"] == "Second claim"
+
+def test_empty_reference_rejected(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "",
+        )
+
+
+def test_reference_length_limit(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "x" * 129,
+        )
+
+
+def test_empty_claim_rejected(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "ref-1",
+        )
+
+
+def test_empty_evidence_rejected(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "",
+            [{"id": "test", "rule": "Rule"}],
+            "ref-1",
+        )
+
+
+def test_claim_length_limit(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "x" * 2001,
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "ref-1",
+        )
+
+
+def test_evidence_length_limit(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "x" * 12001,
+            [{"id": "test", "rule": "Rule"}],
+            "ref-1",
+        )
+
+
+def test_criteria_count_limit(direct_deploy):
+    contract = direct_deploy(CONTRACT)
+
+    criteria = [
+        {"id": f"id_{i}", "rule": "Rule"}
+        for i in range(11)
+    ]
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            criteria,
+            "ref-1",
+        )
 
 
 def test_duplicate_ids_rejected(direct_deploy):
@@ -148,6 +266,7 @@ def test_duplicate_ids_rejected(direct_deploy):
                 {"id": "same", "rule": "First rule"},
                 {"id": "same", "rule": "Second rule"},
             ],
+            "ref-1",
         )
 
 

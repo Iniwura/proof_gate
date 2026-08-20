@@ -5,6 +5,14 @@ import json
 import typing
 
 
+MAX_CLAIM_LENGTH = 2000
+MAX_EVIDENCE_LENGTH = 12000
+MAX_CRITERIA = 10
+MAX_CRITERION_ID_LENGTH = 64
+MAX_RULE_LENGTH = 1000
+MAX_REFERENCE_LENGTH = 128
+
+
 def parse_result(raw, expected_ids: list[str]) -> list[dict]:
     if isinstance(raw, str):
         data = json.loads(raw)
@@ -79,18 +87,23 @@ class Assessment:
     results: str
     verdict: str
     submitter: Address
+    reference: str
 
 
 class ProofGate(gl.Contract):
     assessment_count: u256
     assessments: TreeMap[u256, Assessment]
+    used_references: TreeMap[str, bool]
 
     def __init__(self):
         self.assessment_count = u256(0)
 
+    def _reference_key(self, submitter: Address, reference: str) -> str:
+        return submitter.as_hex + ":" + reference
+
     @gl.public.view
     def ping(self) -> str:
-        return "proofgate-v2-stage4"
+        return "proofgate-v2-stage5b"
 
     @gl.public.write
     def assess(
@@ -98,7 +111,41 @@ class ProofGate(gl.Contract):
         claim: str,
         evidence: str,
         criteria: list[dict],
+        reference: str,
     ) -> typing.Any:
+
+        if not isinstance(claim, str) or not claim.strip():
+            raise gl.vm.UserError("claim is required")
+
+        if len(claim) > MAX_CLAIM_LENGTH:
+            raise gl.vm.UserError("claim is too long")
+
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise gl.vm.UserError("evidence is required")
+
+        if len(evidence) > MAX_EVIDENCE_LENGTH:
+            raise gl.vm.UserError("evidence is too long")
+
+        if not isinstance(criteria, list):
+            raise gl.vm.UserError("criteria must be a list")
+
+        if len(criteria) == 0:
+            raise gl.vm.UserError("at least one criterion is required")
+
+        if len(criteria) > MAX_CRITERIA:
+            raise gl.vm.UserError("too many criteria")
+
+        if not isinstance(reference, str) or not reference.strip():
+            raise gl.vm.UserError("reference is required")
+
+        if len(reference) > MAX_REFERENCE_LENGTH:
+            raise gl.vm.UserError("reference is too long")
+
+        sender = gl.message.sender_address
+        reference_key = self._reference_key(sender, reference)
+
+        if self.used_references.get(reference_key, False):
+            raise gl.vm.UserError("reference already used by caller")
 
         expected_ids = []
 
@@ -115,16 +162,19 @@ class ProofGate(gl.Contract):
             if not isinstance(criterion_id, str) or not criterion_id:
                 raise gl.vm.UserError("invalid criterion id")
 
+            if len(criterion_id) > MAX_CRITERION_ID_LENGTH:
+                raise gl.vm.UserError("criterion id is too long")
+
             if not isinstance(rule, str) or not rule:
                 raise gl.vm.UserError("invalid criterion rule")
+
+            if len(rule) > MAX_RULE_LENGTH:
+                raise gl.vm.UserError("criterion rule is too long")
 
             if criterion_id in expected_ids:
                 raise gl.vm.UserError("duplicate criterion id")
 
             expected_ids.append(criterion_id)
-
-        if len(expected_ids) == 0:
-            raise gl.vm.UserError("at least one criterion is required")
 
         prompt = (
             "Evaluate the evidence independently against every criterion.\n\n"
@@ -195,15 +245,18 @@ class ProofGate(gl.Contract):
         assessment.criteria = json.dumps(criteria)
         assessment.results = json.dumps(rows)
         assessment.verdict = verdict
-        assessment.submitter = gl.message.sender_address
+        assessment.submitter = sender
+        assessment.reference = reference
 
         self.assessments[assessment_id] = assessment
+        self.used_references[reference_key] = True
         self.assessment_count += u256(1)
 
         return {
             "assessment_id": int(assessment_id),
             "verdict": verdict,
             "criteria": rows,
+            "reference": reference,
         }
 
     @gl.public.view
@@ -225,4 +278,16 @@ class ProofGate(gl.Contract):
             "results": json.loads(assessment.results),
             "verdict": assessment.verdict,
             "submitter": str(assessment.submitter),
+            "reference": assessment.reference,
         }
+
+    @gl.public.view
+    def is_reference_used(
+        self,
+        submitter: Address,
+        reference: str,
+    ) -> bool:
+        return self.used_references.get(
+            self._reference_key(submitter, reference),
+            False,
+        )
