@@ -51,6 +51,8 @@ Example:
   ],
   "reference": "audit-case-001"
 }
+```
+
 ## Why GenLayer
 
 The important part of ProofGate is not simply storing an assessment.
@@ -177,6 +179,7 @@ If an assessment fails:
 - The caller's reference is not consumed.
 
 This allows a caller to safely retry a failed assessment.
+
 ## Bradbury Deployment
 
 ProofGate Stage 5C is deployed on the GenLayer Bradbury testnet.
@@ -279,6 +282,7 @@ genlayer write \
 ```
 
 The reference must not have already been successfully used by the same caller.
+
 ## Tests
 
 ProofGate uses `genlayer-test` direct-mode tests.
