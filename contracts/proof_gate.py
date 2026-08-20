@@ -2,6 +2,7 @@
 
 from genlayer import *
 import json
+import typing
 
 
 def parse_result(raw, expected_ids: list[str]) -> list[dict]:
@@ -58,11 +59,38 @@ def parse_result(raw, expected_ids: list[str]) -> list[dict]:
     return parsed
 
 
+def derive_verdict(rows: list[dict]) -> str:
+    statuses = [row["status"] for row in rows]
+
+    if "FAIL" in statuses:
+        return "FAIL"
+
+    if "UNKNOWN" in statuses:
+        return "UNKNOWN"
+
+    return "PASS"
+
+
+@allow_storage
+class Assessment:
+    claim: str
+    evidence: str
+    criteria: str
+    results: str
+    verdict: str
+    submitter: Address
+
+
 class ProofGate(gl.Contract):
+    assessment_count: u256
+    assessments: TreeMap[u256, Assessment]
+
+    def __init__(self):
+        self.assessment_count = u256(0)
 
     @gl.public.view
     def ping(self) -> str:
-        return "proofgate-v2-stage3"
+        return "proofgate-v2-stage4"
 
     @gl.public.write
     def assess(
@@ -70,7 +98,7 @@ class ProofGate(gl.Contract):
         claim: str,
         evidence: str,
         criteria: list[dict],
-    ) -> None:
+    ) -> typing.Any:
 
         expected_ids = []
 
@@ -153,7 +181,48 @@ class ProofGate(gl.Contract):
 
             return True
 
-        gl.vm.run_nondet(
+        rows = gl.vm.run_nondet(
             leader_fn,
             validator_fn,
         )
+
+        verdict = derive_verdict(rows)
+        assessment_id = self.assessment_count
+
+        assessment = Assessment()
+        assessment.claim = claim
+        assessment.evidence = evidence
+        assessment.criteria = json.dumps(criteria)
+        assessment.results = json.dumps(rows)
+        assessment.verdict = verdict
+        assessment.submitter = gl.message.sender_address
+
+        self.assessments[assessment_id] = assessment
+        self.assessment_count += u256(1)
+
+        return {
+            "assessment_id": int(assessment_id),
+            "verdict": verdict,
+            "criteria": rows,
+        }
+
+    @gl.public.view
+    def get_assessment_count(self) -> u256:
+        return self.assessment_count
+
+    @gl.public.view
+    def get_assessment(self, assessment_id: u256) -> typing.Any:
+        if assessment_id >= self.assessment_count:
+            raise gl.vm.UserError("assessment does not exist")
+
+        assessment = self.assessments[assessment_id]
+
+        return {
+            "id": int(assessment_id),
+            "claim": assessment.claim,
+            "evidence": assessment.evidence,
+            "criteria": json.loads(assessment.criteria),
+            "results": json.loads(assessment.results),
+            "verdict": assessment.verdict,
+            "submitter": str(assessment.submitter),
+        }
