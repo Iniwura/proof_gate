@@ -419,3 +419,200 @@ def test_commitment_is_caller_scoped(
     )
 
     assert alice_commitment != bob_commitment
+
+
+def test_extra_top_level_result_key_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"id": "test", "status": "PASS"},
+            ],
+            "extra": "not allowed",
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "bad-top-level",
+        )
+
+
+def test_extra_result_row_key_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {
+                    "id": "test",
+                    "status": "PASS",
+                    "reasoning": "not allowed",
+                },
+            ]
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "bad-row",
+        )
+
+
+def test_non_string_status_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"id": "test", "status": 1},
+            ]
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "bad-status-type",
+        )
+
+
+def test_unknown_status_value_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"id": "test", "status": "MAYBE"},
+            ]
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "bad-status-value",
+        )
+
+
+def test_missing_result_id_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"status": "PASS"},
+            ]
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "missing-id",
+        )
+
+
+def test_missing_result_row_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"id": "first", "status": "PASS"},
+            ]
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [
+                {"id": "first", "rule": "First rule"},
+                {"id": "second", "rule": "Second rule"},
+            ],
+            "missing-row",
+        )
+
+
+def test_duplicate_result_id_rejected(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        json.dumps({
+            "criteria": [
+                {"id": "first", "status": "PASS"},
+                {"id": "first", "status": "PASS"},
+            ]
+        }),
+    )
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [
+                {"id": "first", "rule": "First rule"},
+                {"id": "second", "rule": "Second rule"},
+            ],
+            "duplicate-output-id",
+        )
+
+
+def test_failed_assessment_does_not_mutate_state(
+    direct_deploy,
+    direct_vm,
+):
+    contract = direct_deploy(CONTRACT)
+
+    module = __import__(
+        contract.__class__.__module__,
+        fromlist=["Address"],
+    )
+    sender = module.Address(direct_vm.sender)
+
+    direct_vm.mock_llm(
+        "Evaluate the evidence independently against every criterion.*",
+        "not valid json",
+    )
+
+    assert contract.get_assessment_count() == 0
+    assert contract.is_reference_used(
+        sender,
+        "failed-reference",
+    ) is False
+
+    with pytest.raises(Exception):
+        contract.assess(
+            "Claim",
+            "Evidence",
+            [{"id": "test", "rule": "Rule"}],
+            "failed-reference",
+        )
+
+    assert contract.get_assessment_count() == 0
+    assert contract.is_reference_used(
+        sender,
+        "failed-reference",
+    ) is False
