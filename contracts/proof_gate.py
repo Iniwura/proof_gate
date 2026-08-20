@@ -1,6 +1,7 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
 
 from genlayer import *
+from genlayer.py.keccak import Keccak256
 import json
 import typing
 
@@ -79,6 +80,30 @@ def derive_verdict(rows: list[dict]) -> str:
     return "PASS"
 
 
+def build_commitment(
+    submitter: Address,
+    reference: str,
+    claim: str,
+    evidence: str,
+    criteria: list[dict],
+) -> str:
+    payload = {
+        "submitter": str(submitter),
+        "reference": reference,
+        "claim": claim,
+        "evidence": evidence,
+        "criteria": criteria,
+    }
+
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    return Keccak256(canonical.encode("utf-8")).hexdigest()
+
+
 @allow_storage
 class Assessment:
     claim: str
@@ -88,6 +113,7 @@ class Assessment:
     verdict: str
     submitter: Address
     reference: str
+    commitment: str
 
 
 class ProofGate(gl.Contract):
@@ -103,7 +129,7 @@ class ProofGate(gl.Contract):
 
     @gl.public.view
     def ping(self) -> str:
-        return "proofgate-v2-stage5b"
+        return "proofgate-v2-stage5c"
 
     @gl.public.write
     def assess(
@@ -176,6 +202,14 @@ class ProofGate(gl.Contract):
 
             expected_ids.append(criterion_id)
 
+        commitment = build_commitment(
+            sender,
+            reference,
+            claim,
+            evidence,
+            criteria,
+        )
+
         prompt = (
             "Evaluate the evidence independently against every criterion.\n\n"
             "CLAIM:\n"
@@ -247,6 +281,7 @@ class ProofGate(gl.Contract):
         assessment.verdict = verdict
         assessment.submitter = sender
         assessment.reference = reference
+        assessment.commitment = commitment
 
         self.assessments[assessment_id] = assessment
         self.used_references[reference_key] = True
@@ -257,6 +292,7 @@ class ProofGate(gl.Contract):
             "verdict": verdict,
             "criteria": rows,
             "reference": reference,
+            "commitment": commitment,
         }
 
     @gl.public.view
@@ -279,6 +315,7 @@ class ProofGate(gl.Contract):
             "verdict": assessment.verdict,
             "submitter": str(assessment.submitter),
             "reference": assessment.reference,
+            "commitment": assessment.commitment,
         }
 
     @gl.public.view

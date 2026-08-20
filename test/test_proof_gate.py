@@ -19,7 +19,7 @@ def mock_pass(direct_vm, criterion_id="test"):
 
 def test_ping(direct_deploy):
     contract = direct_deploy(CONTRACT)
-    assert contract.ping() == "proofgate-v2-stage5b"
+    assert contract.ping() == "proofgate-v2-stage5c"
 
 
 def test_assessment_is_stored(direct_deploy, direct_vm):
@@ -275,3 +275,147 @@ def test_invalid_assessment_id_rejected(direct_deploy):
 
     with pytest.raises(Exception):
         contract.get_assessment(0)
+
+
+def test_commitment_is_stored_and_hex(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+    mock_pass(direct_vm)
+
+    result = contract.assess(
+        "Claim",
+        "Evidence",
+        [{"id": "test", "rule": "Rule"}],
+        "commitment-001",
+    )
+
+    commitment = result["commitment"]
+
+    assert isinstance(commitment, str)
+    assert len(commitment) == 64
+    int(commitment, 16)
+
+    stored = contract.get_assessment(0)
+    assert stored["commitment"] == commitment
+
+
+def test_build_commitment_is_deterministic(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    module = __import__(
+        contract.__class__.__module__,
+        fromlist=["build_commitment"],
+    )
+
+    sender = module.Address(direct_vm.sender)
+
+    criteria = [{"id": "test", "rule": "Rule"}]
+
+    first = module.build_commitment(
+        sender,
+        "ref",
+        "Claim",
+        "Evidence",
+        criteria,
+    )
+
+    second = module.build_commitment(
+        sender,
+        "ref",
+        "Claim",
+        "Evidence",
+        criteria,
+    )
+
+    assert first == second
+
+
+def test_commitment_changes_when_inputs_change(direct_deploy, direct_vm):
+    contract = direct_deploy(CONTRACT)
+
+    module = __import__(
+        contract.__class__.__module__,
+        fromlist=["build_commitment"],
+    )
+
+    sender = module.Address(direct_vm.sender)
+
+    base = module.build_commitment(
+        sender,
+        "ref",
+        "Claim",
+        "Evidence",
+        [{"id": "test", "rule": "Rule"}],
+    )
+
+    changed_claim = module.build_commitment(
+        sender,
+        "ref",
+        "Different claim",
+        "Evidence",
+        [{"id": "test", "rule": "Rule"}],
+    )
+
+    changed_evidence = module.build_commitment(
+        sender,
+        "ref",
+        "Claim",
+        "Different evidence",
+        [{"id": "test", "rule": "Rule"}],
+    )
+
+    changed_reference = module.build_commitment(
+        sender,
+        "different-ref",
+        "Claim",
+        "Evidence",
+        [{"id": "test", "rule": "Rule"}],
+    )
+
+    changed_criteria = module.build_commitment(
+        sender,
+        "ref",
+        "Claim",
+        "Evidence",
+        [{"id": "test", "rule": "Different rule"}],
+    )
+
+    assert base != changed_claim
+    assert base != changed_evidence
+    assert base != changed_reference
+    assert base != changed_criteria
+
+
+def test_commitment_is_caller_scoped(
+    direct_deploy,
+    direct_alice,
+    direct_bob,
+):
+    contract = direct_deploy(CONTRACT)
+
+    module = __import__(
+        contract.__class__.__module__,
+        fromlist=["build_commitment"],
+    )
+
+    alice = module.Address(direct_alice)
+    bob = module.Address(direct_bob)
+
+    criteria = [{"id": "test", "rule": "Rule"}]
+
+    alice_commitment = module.build_commitment(
+        alice,
+        "ref",
+        "Claim",
+        "Evidence",
+        criteria,
+    )
+
+    bob_commitment = module.build_commitment(
+        bob,
+        "ref",
+        "Claim",
+        "Evidence",
+        criteria,
+    )
+
+    assert alice_commitment != bob_commitment
